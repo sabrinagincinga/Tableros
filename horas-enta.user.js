@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Horas Enta · Soporte Capsa
 // @namespace    https://github.com/sabrinagincinga/jira-dashboard
-// @version      1.1.0
+// @version      1.1.1
 // @description  Control mensual de horas de la célula de soporte Enta en Jira SCA. Lee Jira con tu propia sesión.
 // @author       Sabrina Incinga
 // @match        https://grupocapsa.atlassian.net/*
@@ -11,8 +11,8 @@
 // @grant        GM_setValue
 // @grant        unsafeWindow
 // @connect      api.argentinadatos.com
-// @updateURL    https://raw.githubusercontent.com/sabrinagincinga/jira-dashboard/main/horas-enta.user.js
-// @downloadURL  https://raw.githubusercontent.com/sabrinagincinga/jira-dashboard/main/horas-enta.user.js
+// @updateURL    https://raw.githubusercontent.com/sabrinagincinga/Tableros/main/horas-enta.user.js
+// @downloadURL  https://raw.githubusercontent.com/sabrinagincinga/Tableros/main/horas-enta.user.js
 // ==/UserScript==
 
 (function () {

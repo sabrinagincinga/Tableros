@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         Tablero Soporte SGO
 // @namespace    enta.capsa.soporte
-// @version      1.2.0
+// @version      1.2.1
 // @description  Tablero con columnas armadas a partir de las queries de My Queries/Soporte (Azure DevOps), en vivo con tu sesión.
 // @match        https://grupocapsa.visualstudio.com/*
 // @match        https://dev.azure.com/grupocapsa/*
 // @run-at       document-idle
 // @grant        none
 // @noframes
+// @updateURL    https://raw.githubusercontent.com/sabrinagincinga/Tableros/main/tablero-soporte-sgo.user.js
+// @downloadURL  https://raw.githubusercontent.com/sabrinagincinga/Tableros/main/tablero-soporte-sgo.user.js
 // ==/UserScript==
 
 (function () {
