@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Horas Enta · Soporte Capsa
 // @namespace    https://github.com/sabrinagincinga/jira-dashboard
-// @version      1.1.1
-// @description  Control mensual de horas de la célula de soporte Enta en Jira SCA. Lee Jira con tu propia sesión.
+// @version      1.3.0
+// @description  Control mensual de horas e informe de la célula de soporte Enta en Jira SCA. Lee Jira con tu propia sesión.
 // @author       Sabrina Incinga
 // @match        https://grupocapsa.atlassian.net/*
 // @run-at       document-idle
@@ -21,14 +21,28 @@
   // ===================== Configuración (se edita acá) =====================
   const CONFIG = {
     proyecto: 'SCA',
-    proveedor: 'Enta Consulting',
     horasPorDia: 8,
     horasPlanificadasMes: 320, // lo negociado con el cliente, fijo
-    // Equipo con objetivo, por nombre visible en Jira.
-    equipo: ['Cynthia Aguilera', 'Natalia Parrello'],
+    // Equipo: se cuentan las horas que cargan estas personas en cualquier ticket del proyecto.
+    // Va el nombre tal como aparece en Jira; su identificador (accountId) se obtiene solo la primera vez
+    // y queda guardado en el gestor de scripts.
+    equipo: [
+      { nombre: 'Cynthia Aguilera' },
+      { nombre: 'Natalia Parrello' },
+    ],
+    // Planificación: desde qué mes se compara contra las 320 h, y meses con horas ejecutadas fijas
+    // (septiembre de 2026 se registró en el campo Esfuerzo Analista, no en registros de trabajo).
+    // Dentro de cada ejercicio la tabla arranca en el mes que sea más tarde entre `inicio` y mayo.
+    planificacion: { inicio: '2026-09', fijas: { '2026-09': 320 } },
+    mesInicioEjercicio: 5, // el ejercicio va de mayo a abril
+    estadosCerrado: ['Resuelto', 'Listo'],
+    // Campo Aplicaciones (objeto de Assets) y nombre de cada objeto. Un id que no esté acá se muestra como «Aplicación N».
+    campoAplicaciones: 'customfield_10060',
+    aplicaciones: { 59: 'SGO', 60: 'SGP', 40: 'Proveedores y Contratistas', 104: 'JDEdwards - Otros Módulos' },
+    prioridades: { Highest: 'Máxima (crítico)', High: 'Alta', Medium: 'Media', Low: 'Baja', Lowest: 'Mínima' },
     // Feriados nacionales y días no laborables puente: se bajan de ArgentinaDatos
     // (https://api.argentinadatos.com/v1/feriados/AAAA), que replica el calendario oficial.
-    // Se guardan en Tampermonkey y se vuelven a pedir cada 7 días; si la API no responde, se usa lo guardado.
+    // Se guardan en el gestor de scripts y se vuelven a pedir cada 7 días; si la API no responde, se usa lo guardado.
     urlFeriados: 'https://api.argentinadatos.com/v1/feriados/',
     // Días que el cliente no trabaja y no están en el calendario nacional (se agregan a mano).
     diasExtra: {
@@ -41,9 +55,10 @@
     llamadasEnParalelo: 6,
   };
 
-  // ===================== Cálculos (sin pantalla) =====================
+  // ===================== Fechas y meses =====================
   const pad = (n) => String(n).padStart(2, '0');
   const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const MESES_CORTOS = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
 
   function mesLabel(mes) {
     const [y, m] = mes.split('-').map(Number);
@@ -55,29 +70,43 @@
     return new Date(now - 3 * 3600000).toISOString().slice(0, 7); // hora de Buenos Aires
   }
 
-  function mesesHacia(mes, cantidad) {
+  function sumarMeses(mes, n) {
     let [y, m] = mes.split('-').map(Number);
+    m += n;
+    while (m > 12) { m -= 12; y += 1; }
+    while (m < 1) { m += 12; y -= 1; }
+    return `${y}-${pad(m)}`;
+  }
+
+  function mesesHacia(mes, cantidad) {
+    return Array.from({ length: cantidad }, (_, i) => sumarMeses(mes, -i));
+  }
+
+  function mesesEntre(desde, hasta) {
     const out = [];
-    for (let i = 0; i < cantidad; i++) {
-      out.push(`${y}-${pad(m)}`);
-      m -= 1;
-      if (m < 1) { m = 12; y -= 1; }
-    }
+    for (let m = desde; m <= hasta && out.length < 240; m = sumarMeses(m, 1)) out.push(m);
     return out;
   }
 
   function rangoMes(mes) {
-    const [y, m] = mes.split('-').map(Number);
     const ini = `${mes}-01`;
-    const fin = m === 12 ? `${y + 1}-01-01` : `${y}-${pad(m + 1)}-01`;
-    return {
-      ini,
-      fin,
-      iniMs: Date.parse(`${ini}T00:00:00-03:00`),
-      finMs: Date.parse(`${fin}T00:00:00-03:00`),
-    };
+    const fin = `${sumarMeses(mes, 1)}-01`;
+    return { ini, fin, iniMs: Date.parse(`${ini}T00:00:00-03:00`), finMs: Date.parse(`${fin}T00:00:00-03:00`) };
   }
 
+  function inicioEjercicio(mes, cfg) {
+    const [y, m] = mes.split('-').map(Number);
+    return `${m >= cfg.mesInicioEjercicio ? y : y - 1}-${pad(cfg.mesInicioEjercicio)}`;
+  }
+
+  // Primer mes que hay que leer para la tabla de planificación del mes elegido.
+  function desdePlanificacion(mes, cfg) {
+    const ej = inicioEjercicio(mes, cfg);
+    const ini = cfg.planificacion.inicio > ej ? cfg.planificacion.inicio : ej;
+    return ini <= mes ? ini : mes;
+  }
+
+  // ===================== Feriados y días hábiles =====================
   const TIPOS = { inamovible: 'Feriado inamovible', trasladable: 'Feriado trasladable', puente: 'Día no laborable puente', extra: 'El cliente no trabaja' };
 
   // nacionales: [{ fecha, tipo, nombre }] como los da la API, o null si no hay datos de ese año.
@@ -112,7 +141,15 @@
     return { n, libres, conLista };
   }
 
-  // registros: [{ key, resumen, estado, autor, started, segundos, id }]
+  // ===================== Cálculos =====================
+  const horasDe = (s) => Math.round(s / 36) / 100;
+  const esDelEquipo = (r, cfg) => cfg.equipo.some((e) => (r.autorId && e.accountId === r.autorId) || e.nombre === r.autor);
+  const nombreEquipo = (r, cfg) => {
+    const e = cfg.equipo.find((x) => (r.autorId && x.accountId === r.autorId) || x.nombre === r.autor);
+    return e ? e.nombre : r.autor;
+  };
+
+  // registros: [{ id, key, resumen, estado, tipo, prioridad, appId, padre, autor, autorId, started, segundos }]
   // feriados: { nacionales: [...] | null, desdeCache: bool }
   function resumir(registros, mes, cfg, feriados) {
     const vistos = new Set();
@@ -122,31 +159,32 @@
     for (const r of registros) {
       if (!r.started || r.started.slice(0, 7) !== mes) continue;
       const idUnico = `${r.key}|${r.id}`;
-      if (vistos.has(idUnico)) continue;
+      if (vistos.has(idUnico) || !esDelEquipo(r, cfg)) continue;
       vistos.add(idUnico);
-      const p = personas.get(r.autor) || { nombre: r.autor, segundos: 0, registros: 0, equipo: cfg.equipo.includes(r.autor) };
+      const equipo = true;
+      const nombre = nombreEquipo(r, cfg);
+      const p = personas.get(nombre) || { nombre, segundos: 0, registros: 0, equipo };
       p.segundos += r.segundos;
       p.registros += 1;
-      personas.set(r.autor, p);
-      if (p.equipo) equipoSeg += r.segundos;
-      const k = `${r.autor}|${r.key}`;
-      const t = detalle.get(k) || { persona: r.autor, key: r.key, resumen: r.resumen, estado: r.estado, registros: 0, segundos: 0 };
+      personas.set(nombre, p);
+      if (equipo) equipoSeg += r.segundos;
+      const k = `${nombre}|${r.key}`;
+      const t = detalle.get(k) || { persona: nombre, key: r.key, resumen: r.resumen, estado: r.estado, registros: 0, segundos: 0 };
       t.registros += 1;
       t.segundos += r.segundos;
       detalle.set(k, t);
     }
-    for (const nombre of cfg.equipo) {
-      if (!personas.has(nombre)) personas.set(nombre, { nombre, segundos: 0, registros: 0, equipo: true });
+    for (const e of cfg.equipo) {
+      if (!personas.has(e.nombre)) personas.set(e.nombre, { nombre: e.nombre, segundos: 0, registros: 0, equipo: true });
     }
     const nacionales = feriados && feriados.nacionales;
     const dias = diasHabiles(mes, diasLibres(nacionales, cfg), Array.isArray(nacionales));
     dias.desdeCache = Boolean(feriados && feriados.desdeCache);
     const objetivoPersona = dias.n * cfg.horasPorDia;
-    const horas = (s) => Math.round(s / 36) / 100;
     const listaPersonas = [...personas.values()]
-      .map((p) => ({ ...p, horas: horas(p.segundos), objetivo: p.equipo ? objetivoPersona : null }))
+      .map((p) => ({ ...p, horas: horasDe(p.segundos), objetivo: p.equipo ? objetivoPersona : null }))
       .sort((a, b) => (b.equipo - a.equipo) || b.horas - a.horas || a.nombre.localeCompare(b.nombre));
-    const equipoHoras = horas(equipoSeg);
+    const equipoHoras = horasDe(equipoSeg);
     const objetivoEquipo = objetivoPersona * cfg.equipo.length;
     return {
       mes,
@@ -159,9 +197,111 @@
       saldo: Math.round((equipoHoras - cfg.horasPlanificadasMes) * 100) / 100,
       personas: listaPersonas,
       detalle: [...detalle.values()]
-        .map((t) => ({ ...t, horas: horas(t.segundos) }))
+        .map((t) => ({ ...t, horas: horasDe(t.segundos) }))
         .sort((a, b) => a.persona.localeCompare(b.persona) || b.horas - a.horas),
     };
+  }
+
+  // Aplicación de un ticket: la suya o, si es subtarea sin aplicación, la de su padre.
+  function nombreApp(item, padres, cfg) {
+    const id = item.appId || (item.padre && padres.get(item.padre)) || '';
+    return id ? cfg.aplicaciones[id] || `Aplicación ${id}` : 'Sin aplicación';
+  }
+
+  function agrupar(filas, clave, valor) {
+    const m = new Map();
+    for (const f of filas) {
+      const k = clave(f);
+      const g = m.get(k) || { nombre: k, valor: 0, keys: new Set() };
+      g.valor += valor(f);
+      g.keys.add(f.key);
+      m.set(k, g);
+    }
+    return m;
+  }
+
+  // Bloques del informe mensual. Las horas son solo las del equipo, como en el informe.
+  // cerrados: [{ key, tipo, resolucion: 'AAAA-MM-DD', appId, padre }] del ejercicio, o null si no se pudo leer.
+  function informe(registros, cerrados, padres, mes, cfg) {
+    const vistos = new Set();
+    const delEquipo = [];
+    for (const r of registros) {
+      if (!r.started || !esDelEquipo(r, cfg)) continue;
+      const idUnico = `${r.key}|${r.id}`;
+      if (vistos.has(idUnico)) continue;
+      vistos.add(idUnico);
+      delEquipo.push(r);
+    }
+    const delMes = delEquipo.filter((r) => r.started.slice(0, 7) === mes);
+    const totalSeg = delMes.reduce((s, r) => s + r.segundos, 0);
+    const pct = (v, t) => (t ? v / t : 0);
+
+    const apps = [...agrupar(delMes, (r) => nombreApp(r, padres, cfg), (r) => r.segundos).values()]
+      .map((g) => ({ nombre: g.nombre, horas: horasDe(g.valor), tickets: g.keys.size, pct: pct(g.valor, totalSeg) }))
+      .sort((a, b) => b.horas - a.horas || a.nombre.localeCompare(b.nombre));
+
+    const tipos = [...agrupar(delMes, (r) => r.tipo || 'Sin tipo', (r) => r.segundos).values()]
+      .map((g) => ({ nombre: g.nombre, horas: horasDe(g.valor), tickets: g.keys.size, pct: pct(g.valor, totalSeg) }))
+      .sort((a, b) => b.horas - a.horas || b.tickets - a.tickets || a.nombre.localeCompare(b.nombre));
+
+    const orden = Object.values(cfg.prioridades);
+    const porPrio = agrupar(delMes, (r) => cfg.prioridades[r.prioridad] || r.prioridad || 'Sin prioridad', (r) => r.segundos);
+    for (const p of orden.slice(0, 4)) if (!porPrio.has(p)) porPrio.set(p, { nombre: p, valor: 0, keys: new Set() });
+    const rank = (n) => (orden.indexOf(n) === -1 ? 99 : orden.indexOf(n));
+    const prioridades = [...porPrio.values()]
+      .map((g) => ({ nombre: g.nombre, horas: horasDe(g.valor), pct: pct(g.valor, totalSeg) }))
+      .sort((a, b) => rank(a.nombre) - rank(b.nombre));
+
+    // Planificación: 320 h por mes contra lo ejecutado, con saldo mensual y acumulado.
+    const segPorMes = new Map();
+    for (const r of delEquipo) segPorMes.set(r.started.slice(0, 7), (segPorMes.get(r.started.slice(0, 7)) || 0) + r.segundos);
+    let acum = 0;
+    let tp = 0;
+    let te = 0;
+    const planificacion = mesesEntre(desdePlanificacion(mes, cfg), mes).map((m) => {
+      const ejec = m in cfg.planificacion.fijas ? cfg.planificacion.fijas[m] : horasDe(segPorMes.get(m) || 0);
+      const saldo = Math.round((ejec - cfg.horasPlanificadasMes) * 100) / 100;
+      acum = Math.round((acum + saldo) * 100) / 100;
+      tp += cfg.horasPlanificadasMes;
+      te += ejec;
+      return { mes: m, planificadas: cfg.horasPlanificadasMes, ejecutadas: ejec, saldo, acumulado: acum, fija: m in cfg.planificacion.fijas };
+    });
+    const planTotal = { planificadas: tp, ejecutadas: Math.round(te * 100) / 100, saldo: Math.round((te - tp) * 100) / 100, acumulado: acum };
+
+    // Cerrados: tickets distintos por mes de resolución dentro del ejercicio.
+    let ejercicio = null;
+    let cerradosApps = null;
+    if (Array.isArray(cerrados)) {
+      const ini = inicioEjercicio(mes, cfg);
+      const meses = mesesEntre(ini, sumarMeses(ini, 11));
+      const porMes = new Map(meses.map((m) => [m, new Set()]));
+      for (const c of cerrados) {
+        const m = String(c.resolucion || '').slice(0, 7);
+        if (porMes.has(m)) porMes.get(m).add(c.key);
+      }
+      let total = 0;
+      const filas = meses.map((m) => {
+        const n = m <= mes ? porMes.get(m).size : null;
+        if (n != null) total += n;
+        return { mes: m, corto: MESES_CORTOS[Number(m.slice(5, 7)) - 1], tickets: n };
+      });
+      ejercicio = { desde: ini, filas, total };
+      const delMesCerr = [];
+      const vistosC = new Set();
+      for (const c of cerrados) {
+        if (String(c.resolucion || '').slice(0, 7) !== mes || vistosC.has(c.key)) continue;
+        vistosC.add(c.key);
+        delMesCerr.push(c);
+      }
+      cerradosApps = {
+        total: delMesCerr.length,
+        filas: [...agrupar(delMesCerr, (c) => nombreApp(c, padres, cfg), () => 1).values()]
+          .map((g) => ({ nombre: g.nombre, tickets: g.valor, pct: pct(g.valor, delMesCerr.length) }))
+          .sort((a, b) => b.tickets - a.tickets),
+      };
+    }
+
+    return { horasTotal: horasDe(totalSeg), ticketsTotal: new Set(delMes.map((r) => r.key)).size, apps, tipos, prioridades, planificacion, planTotal, ejercicio, cerradosApps };
   }
 
   // ===================== Feriados (API pública + copia guardada) =====================
@@ -228,14 +368,11 @@
     return r.json();
   }
 
-  async function buscarTickets(mes, cfg) {
-    const { ini, fin } = rangoMes(mes);
-    const jql = `project = ${cfg.proyecto} AND "Proveedor:[Dropdown]" = "${cfg.proveedor}" `
-      + `AND worklogDate >= "${ini}" AND worklogDate < "${fin}" ORDER BY key DESC`;
+  async function buscar(jql, fields, maxPaginas = 50) {
     const out = [];
     let token = null;
-    for (let page = 0; page < 50; page++) {
-      const p = new URLSearchParams({ jql, fields: 'summary,status', maxResults: '100' });
+    for (let page = 0; page < maxPaginas; page++) {
+      const p = new URLSearchParams({ jql, fields: fields.join(','), maxResults: '100' });
       if (token) p.set('nextPageToken', token);
       const d = await getJSON(`/rest/api/3/search/jql?${p}`);
       out.push(...(d.issues || []));
@@ -245,8 +382,16 @@
     return out;
   }
 
-  async function worklogsDe(key, mes) {
-    const { iniMs, finMs } = rangoMes(mes);
+  function appIdDe(fields, cfg) {
+    const v = fields && fields[cfg.campoAplicaciones];
+    const o = Array.isArray(v) ? v[0] : v;
+    if (!o) return '';
+    if (o.objectId != null) return String(o.objectId);
+    if (o.id != null) return String(o.id).split(':').pop();
+    return '';
+  }
+
+  async function worklogsDe(key, iniMs, finMs) {
     const out = [];
     let startAt = 0;
     for (let page = 0; page < 50; page++) {
@@ -276,18 +421,30 @@
     return res;
   }
 
-  async function leerMes(mes, cfg, onAvance) {
-    const tickets = await buscarTickets(mes, cfg);
-    const listas = await enParalelo(tickets, cfg.llamadasEnParalelo, (t) => worklogsDe(t.key, mes), onAvance);
+  // Registros de trabajo de los meses desde..hasta (incluidos).
+  async function leerRango(desde, hasta, cfg, ids, onAvance) {
+    const ini = rangoMes(desde);
+    const fin = rangoMes(hasta);
+    const autores = [...ids.values()].map((id) => `"${id}"`).join(', ');
+    const jql = `project = ${cfg.proyecto} AND worklogAuthor in (${autores}) `
+      + `AND worklogDate >= "${ini.ini}" AND worklogDate < "${fin.fin}" ORDER BY key DESC`;
+    const tickets = await buscar(jql, ['summary', 'status', 'issuetype', 'priority', 'parent', cfg.campoAplicaciones]);
+    const listas = await enParalelo(tickets, cfg.llamadasEnParalelo, (t) => worklogsDe(t.key, ini.iniMs, fin.finMs), onAvance);
     const registros = [];
     tickets.forEach((t, i) => {
+      const f = t.fields || {};
       for (const w of listas[i]) {
         registros.push({
           id: String(w.id),
           key: t.key,
-          resumen: (t.fields && t.fields.summary) || '',
-          estado: (t.fields && t.fields.status && t.fields.status.name) || '',
+          resumen: f.summary || '',
+          estado: (f.status && f.status.name) || '',
+          tipo: (f.issuetype && f.issuetype.name) || '',
+          prioridad: (f.priority && f.priority.name) || '',
+          appId: appIdDe(f, cfg),
+          padre: (f.parent && f.parent.key) || '',
           autor: (w.author && w.author.displayName) || 'Sin autor',
+          autorId: (w.author && w.author.accountId) || '',
           started: w.started || '',
           segundos: Number(w.timeSpentSeconds) || 0,
         });
@@ -296,15 +453,113 @@
     return { tickets: tickets.length, registros };
   }
 
+  // accountId de cada persona del equipo: lo guardado de una vez anterior, si no el buscador de usuarios
+  // de Jira y, si ese buscador no está permitido, los asignados de tickets recientes del proyecto.
+  async function identificarEquipo(cfg) {
+    const guardado = leerGuardado('horas-enta-equipo') || {};
+    const ids = new Map();
+    for (const e of cfg.equipo) {
+      const id = e.accountId || guardado[e.nombre];
+      if (id) ids.set(e.nombre, id);
+    }
+    const faltan = () => cfg.equipo.filter((e) => !ids.has(e.nombre));
+    for (const e of faltan()) {
+      try {
+        const lista = await getJSON(`/rest/api/3/user/search?${new URLSearchParams({ query: e.nombre, maxResults: '20' })}`);
+        const u = (Array.isArray(lista) ? lista : []).find((x) => x.displayName === e.nombre && x.accountId);
+        if (u) ids.set(e.nombre, u.accountId);
+      } catch (err) { /* sin permiso para buscar usuarios */ }
+    }
+    if (faltan().length) {
+      try {
+        const issues = await buscar(`project = ${cfg.proyecto} AND assignee IS NOT EMPTY AND updated >= -90d ORDER BY updated DESC`, ['assignee'], 1);
+        for (const t of issues) {
+          const a = t.fields && t.fields.assignee;
+          if (a && a.accountId && !ids.has(a.displayName) && cfg.equipo.some((e) => e.nombre === a.displayName)) ids.set(a.displayName, a.accountId);
+        }
+      } catch (err) { /* queda sin identificar */ }
+    }
+    if (ids.size) {
+      const nuevo = { ...guardado };
+      for (const [n, id] of ids) nuevo[n] = id;
+      guardar('horas-enta-equipo', nuevo);
+    }
+    return ids;
+  }
+
+  // Tickets que el equipo pasó a Resuelto o Listo en el ejercicio del mes elegido.
+  async function leerCerrados(mes, cfg, ids) {
+    const desde = inicioEjercicio(mes, cfg).replace('-', '/');
+    const estados = cfg.estadosCerrado.join(', ');
+    const conId = cfg.equipo.filter((e) => ids.get(e.nombre));
+    if (!conId.length) throw new Error('no se pudo identificar en Jira a nadie del equipo');
+    const porPersona = conId.map((e) => `status CHANGED TO (${estados}) BY "${ids.get(e.nombre)}" AFTER "${desde}/01"`).join(' OR ');
+    const jql = `project = ${cfg.proyecto} AND status IN (${estados}) AND (${porPersona}) ORDER BY resolutiondate DESC`;
+    const issues = await buscar(jql, ['summary', 'issuetype', 'resolutiondate', 'parent', cfg.campoAplicaciones]);
+    return issues.map((t) => {
+      const f = t.fields || {};
+      return {
+        key: t.key,
+        resumen: f.summary || '',
+        tipo: (f.issuetype && f.issuetype.name) || '',
+        resolucion: String(f.resolutiondate || '').slice(0, 10),
+        appId: appIdDe(f, cfg),
+        padre: (f.parent && f.parent.key) || '',
+      };
+    });
+  }
+
+  // Aplicación de los tickets padre de las subtareas que no tienen la suya.
+  async function leerPadres(items, cfg) {
+    const padres = new Map();
+    const faltan = [...new Set(items.filter((x) => !x.appId && x.padre).map((x) => x.padre))];
+    for (let i = 0; i < faltan.length; i += 50) {
+      const lote = faltan.slice(i, i + 50);
+      const issues = await buscar(`key in (${lote.join(', ')})`, [cfg.campoAplicaciones]);
+      for (const t of issues) padres.set(t.key, appIdDe(t.fields || {}, cfg));
+    }
+    return padres;
+  }
+
+  async function leerTodo(mes, cfg, forzar, onAvance) {
+    const ids = await identificarEquipo(cfg);
+    const sinId = cfg.equipo.filter((e) => !ids.get(e.nombre)).map((e) => e.nombre);
+    if (!ids.size) throw new Error(`No se encontró en Jira a ${sinId.join(' ni a ')}. Revisá que los nombres de CONFIG.equipo sean iguales a los de Jira.`);
+    const [horas, cerrados, feriados] = await Promise.all([
+      leerRango(desdePlanificacion(mes, cfg), mes, cfg, ids, onAvance),
+      leerCerrados(mes, cfg, ids).catch((e) => ({ error: e.message || String(e) })),
+      feriadosDe(Number(mes.slice(0, 4)), cfg, forzar),
+    ]);
+    const listaCerrados = Array.isArray(cerrados) ? cerrados : null;
+    let padres = new Map();
+    let errorPadres = null;
+    try {
+      padres = await leerPadres([...horas.registros, ...(listaCerrados || [])], cfg);
+    } catch (e) { errorPadres = e.message || String(e); }
+    return {
+      ...horas,
+      cerrados: listaCerrados,
+      errorCerrados: listaCerrados ? null : cerrados.error,
+      sinId,
+      padres,
+      errorPadres,
+      feriados,
+    };
+  }
+
   // Para pruebas fuera del navegador.
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { CONFIG, mesLabel, mesActual, mesesHacia, rangoMes, diasLibres, diasHabiles, resumir, leerMes, feriadosDe };
+    module.exports = {
+      CONFIG, mesLabel, mesActual, mesesHacia, mesesEntre, sumarMeses, rangoMes, inicioEjercicio, desdePlanificacion,
+      diasLibres, diasHabiles, resumir, informe, leerTodo, feriadosDe, appIdDe, identificarEquipo,
+    };
   }
   if (typeof document === 'undefined') return;
 
   // ===================== Pantalla =====================
   const fmtH = (v) => (v == null ? '—' : v.toLocaleString('es-AR', { maximumFractionDigits: 2 }));
   const fmtPct = (v) => (v == null ? '—' : `${(v * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })}%`);
+  const fmtPct0 = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
   const conSigno = (v) => (v > 0 ? `+${fmtH(v)}` : fmtH(v));
 
   function h(tag, attrs, ...children) {
@@ -346,19 +601,24 @@
     .tarjeta .num { font-size: 28px; font-weight: 600; margin: 4px 0; font-variant-numeric: tabular-nums; }
     .tarjeta .nota { font-size: 12px; color: #626f86; }
     .pos { color: #216e4e; } .neg { color: #ae2e24; }
-    h2 { font-size: 15px; margin: 20px 0 8px; }
+    h2 { font-size: 16px; margin: 28px 0 4px; padding-top: 16px; border-top: 1px solid #ebecf0; }
+    h3 { font-size: 14px; margin: 16px 0 6px; }
+    .nota-sec { font-size: 12px; color: #626f86; margin: 0 0 8px; }
+    .dos { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
     .fila { display: grid; grid-template-columns: 160px 1fr 210px; gap: 12px; align-items: center; margin: 8px 0; }
+    .dos .fila { grid-template-columns: 130px 1fr 150px; }
     .barra { position: relative; height: 16px; background: #f1f2f4; border-radius: 4px; }
     .barra .lleno { position: absolute; left: 0; top: 0; bottom: 0; background: #0c66e4; border-radius: 4px; }
     .barra .lleno.otro { background: #8590a2; }
     .barra .meta { position: absolute; top: -4px; bottom: -4px; width: 2px; background: #172b4d; }
-    .fila .valor { font-size: 12px; color: #44546f; font-variant-numeric: tabular-nums; }
+    .valor { font-size: 12px; color: #44546f; font-variant-numeric: tabular-nums; }
     .herr { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
     .caja { max-height: 420px; overflow: auto; border: 1px solid #dcdfe4; border-radius: 8px; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
     th { position: sticky; top: 0; background: #f7f8f9; text-align: left; font-weight: 600; color: #44546f; }
     th, td { padding: 6px 10px; border-bottom: 1px solid #ebecf0; vertical-align: top; }
     td.n, th.n { text-align: right; white-space: nowrap; }
+    tr.total td { font-weight: 600; }
     a { color: #0c66e4; }
     .pie { font-size: 12px; color: #626f86; margin-top: 18px; }
     .pie ul { margin: 4px 0 0; padding-left: 18px; }
@@ -391,18 +651,16 @@
     if (!forzar && estado.cache.has(mes)) { pintar(); return; }
     estado.cargando = true;
     estado.error = null;
-    estado.progreso = 'Buscando tickets con horas del mes…';
+    estado.progreso = 'Buscando tickets con horas…';
     pintar();
     try {
-      const [datos, feriados] = await Promise.all([
-        leerMes(mes, CONFIG, (hechos, total) => {
-          estado.progreso = `Leyendo registros de horas: ${hechos} de ${total} tickets…`;
-          const el = raiz.querySelector('.estado');
-          if (el) el.textContent = estado.progreso;
-        }),
-        feriadosDe(Number(mes.slice(0, 4)), CONFIG, forzar),
-      ]);
-      estado.cache.set(mes, { ...datos, feriados, leido: new Date() });
+      const desde = desdePlanificacion(mes, CONFIG);
+      const datos = await leerTodo(mes, CONFIG, forzar, (hechos, total) => {
+        estado.progreso = `Leyendo registros de horas${desde < mes ? ` desde ${mesLabel(desde).toLowerCase()}` : ''}: ${hechos} de ${total} tickets…`;
+        const el = raiz.querySelector('.estado');
+        if (el) el.textContent = estado.progreso;
+      });
+      estado.cache.set(mes, { ...datos, leido: new Date() });
     } catch (e) {
       if (estado.mes === mes) estado.error = e.message || String(e);
     } finally {
@@ -427,21 +685,47 @@
     if (estado.cargando) {
       partes.push(h('div', { class: 'estado' }, estado.progreso || 'Cargando…'));
     } else if (datos) {
+      const delMes = datos.registros.filter((r) => r.started.slice(0, 7) === estado.mes);
+      const nTickets = new Set(delMes.map((r) => r.key)).size;
       partes.push(h('div', { class: 'estado' },
-        `Leído a las ${datos.leido.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })} · ${datos.tickets} ${datos.tickets === 1 ? 'ticket' : 'tickets'} · ${datos.registros.filter((r) => r.started.slice(0, 7) === estado.mes).length} registros del mes`));
+        `Leído a las ${datos.leido.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })} · ${nTickets} ${nTickets === 1 ? 'ticket' : 'tickets'} · ${delMes.length} registros del mes`));
     } else {
       partes.push(h('div', { class: 'estado' }));
     }
     if (estado.error) partes.push(h('div', { class: 'error' }, `No se pudieron leer las horas. ${estado.error}`));
-    if (datos && !estado.cargando) partes.push(...cuerpo(resumir(datos.registros, estado.mes, CONFIG, datos.feriados), datos.feriados));
+    if (datos && !estado.cargando) {
+      partes.push(...cuerpo(
+        resumir(datos.registros, estado.mes, CONFIG, datos.feriados),
+        informe(datos.registros, datos.cerrados, datos.padres, estado.mes, CONFIG),
+        datos));
+    }
 
     const fondo = h('div', { class: 'fondo', onclick: (e) => { if (e.target === fondo) cerrar(); } },
       h('div', { class: 'panel', role: 'dialog', 'aria-label': 'Horas Enta' }, partes));
     contenedor.replaceChildren(fondo);
   }
 
-  function cuerpo(r, feriados) {
+  function barras(filas, valor, etiqueta, max) {
+    const tope = max || Math.max(1, ...filas.map(valor));
+    return filas.map((f) => h('div', { class: 'fila' },
+      h('div', {}, f.nombre),
+      h('div', { class: 'barra' }, h('div', { class: `lleno${f.nombre === 'Sin aplicación' ? ' otro' : ''}`, style: `width:${(valor(f) / tope) * 100}%` })),
+      h('div', { class: 'valor' }, etiqueta(f))));
+  }
+
+  function tabla(cabeceras, filas, total) {
+    return h('div', { class: 'caja' }, h('table', {},
+      h('thead', {}, h('tr', {}, cabeceras.map(([t, n]) => h('th', { class: n ? 'n' : null }, t)))),
+      h('tbody', {},
+        filas.map((f) => h('tr', {}, f.map((c, i) => h('td', { class: cabeceras[i][1] ? 'n' : null }, c)))),
+        total ? h('tr', { class: 'total' }, total.map((c, i) => h('td', { class: cabeceras[i][1] ? 'n' : null }, c))) : null)));
+  }
+
+  const tk = (n) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
+
+  function cuerpo(r, inf, datos) {
     const out = [];
+    const feriados = datos.feriados;
     const motivo = feriados && feriados.error ? ` (${feriados.error})` : '';
     if (!r.dias.conLista) {
       out.push(h('div', { class: 'aviso' },
@@ -450,14 +734,21 @@
       out.push(h('div', { class: 'aviso' },
         `La API de feriados no respondió${motivo}: se usó la última copia guardada del calendario.`));
     }
+    if (datos.errorCerrados) out.push(h('div', { class: 'aviso' }, `No se pudieron leer los tickets cerrados: ${datos.errorCerrados}`));
+    else if (datos.sinId && datos.sinId.length) {
+      out.push(h('div', { class: 'aviso' }, `No se encontró en Jira a ${datos.sinId.join(' ni a ')}: sus horas y sus tickets cerrados no se cuentan. Revisá que el nombre en CONFIG.equipo sea igual al de Jira.`));
+    }
+    if (datos.errorPadres) out.push(h('div', { class: 'aviso' }, `No se pudo leer la aplicación de los tickets padre (${datos.errorPadres}): algunas subtareas pueden figurar como «Sin aplicación».`));
+
+    // ---- Control del mes ----
     const claseSaldo = r.saldo > 0 ? 'pos' : r.saldo < 0 ? 'neg' : '';
     out.push(h('div', { class: 'tarjetas' },
-      tarjeta('Horas del equipo', fmtH(r.equipoHoras), CONFIG.equipo.join(' y ')),
+      tarjeta('Horas del equipo', fmtH(r.equipoHoras), CONFIG.equipo.map((e) => e.nombre).join(' y ')),
       tarjeta('Objetivo interno', fmtH(r.objetivoEquipo), `${r.dias.n} días hábiles × ${CONFIG.horasPorDia} h × ${CONFIG.equipo.length}`),
       tarjeta('Cumplimiento', fmtPct(r.cumplimiento), 'Horas del equipo sobre el objetivo'),
       tarjeta('Contra lo planificado', conSigno(r.saldo), `${fmtH(r.equipoHoras)} de ${fmtH(r.planificadas)} h negociadas`, claseSaldo)));
 
-    out.push(h('h2', {}, 'Por persona'));
+    out.push(h('h3', {}, 'Por persona'));
     const max = Math.max(1, ...r.personas.map((p) => Math.max(p.horas, p.objetivo || 0)));
     for (const p of r.personas) {
       const barra = h('div', { class: 'barra' },
@@ -469,6 +760,52 @@
       out.push(h('div', { class: 'fila' }, h('div', {}, p.nombre), barra, h('div', { class: 'valor' }, valor)));
     }
 
+    // ---- Informe mensual ----
+    out.push(h('h2', {}, `Informe de ${mesLabel(r.mes).toLowerCase()}`));
+    out.push(h('p', { class: 'nota-sec' }, 'Horas del equipo (Cynthia y Natalia). La aplicación sale del campo Aplicaciones; las subtareas sin aplicación toman la de su ticket padre.'));
+
+    const appsCerr = inf.cerradosApps;
+    out.push(h('div', { class: 'dos' },
+      h('div', {},
+        h('h3', {}, `Esfuerzo por aplicación · ${fmtH(inf.horasTotal)} h`),
+        inf.apps.length ? barras(inf.apps, (f) => f.horas, (f) => `${fmtH(f.horas)} h · ${fmtPct0(f.pct)}`) : h('p', { class: 'nota-sec' }, 'Sin horas en este mes.')),
+      h('div', {},
+        h('h3', {}, appsCerr ? `Tickets cerrados por aplicación · ${appsCerr.total}` : 'Tickets cerrados por aplicación'),
+        !appsCerr ? h('p', { class: 'nota-sec' }, 'No disponible.')
+          : appsCerr.filas.length ? barras(appsCerr.filas, (f) => f.tickets, (f) => `${tk(f.tickets)} · ${fmtPct0(f.pct)}`)
+            : h('p', { class: 'nota-sec' }, 'Ningún ticket cerrado en este mes.'))));
+
+    out.push(h('h3', {}, 'Horas según planificación'));
+    out.push(h('p', { class: 'nota-sec' }, `${fmtH(CONFIG.horasPlanificadasMes)} h planificadas por mes. El saldo es ejecutadas menos planificadas, acumulado desde ${mesLabel(inf.planificacion[0].mes).toLowerCase()}.${inf.planificacion.some((p) => p.fija) ? ' Los meses marcados con * se registraron en el campo Esfuerzo Analista.' : ''}`));
+    out.push(tabla(
+      [['Mes'], ['Horas planificadas', 1], ['Horas ejecutadas', 1], ['Saldo mensual', 1], ['Saldo acumulado', 1]],
+      inf.planificacion.map((p) => [`${mesLabel(p.mes)}${p.fija ? ' *' : ''}`, fmtH(p.planificadas), fmtH(p.ejecutadas), conSigno(p.saldo), conSigno(p.acumulado)]),
+      ['Total', fmtH(inf.planTotal.planificadas), fmtH(inf.planTotal.ejecutadas), conSigno(inf.planTotal.saldo), conSigno(inf.planTotal.acumulado)]));
+
+    const critico = inf.prioridades.find((p) => p.nombre === CONFIG.prioridades.Highest);
+    out.push(h('div', { class: 'dos' },
+      h('div', {},
+        h('h3', {}, 'Horas por tipo de ticket'),
+        tabla([['Tipo de ticket'], ['Tickets', 1], ['Horas', 1], ['%', 1]],
+          inf.tipos.map((t) => [t.nombre, t.tickets, fmtH(t.horas), fmtPct0(t.pct)]),
+          ['Total', inf.ticketsTotal, fmtH(inf.horasTotal), inf.horasTotal ? '100%' : '—'])),
+      h('div', {},
+        h('h3', {}, 'Horas por prioridad'),
+        tabla([['Prioridad'], ['Horas', 1], ['%', 1]], inf.prioridades.map((p) => [p.nombre, fmtH(p.horas), fmtPct0(p.pct)])),
+        h('p', { class: 'nota-sec', style: 'margin-top:8px' },
+          'Críticos: prioridad Máxima (Highest), problemas en producción que bloquean la operación.',
+          critico && !critico.horas ? ` En ${MESES[Number(r.mes.slice(5, 7)) - 1]} no hubo horas en tickets críticos.` : ''))));
+
+    const ej = inf.ejercicio;
+    if (ej) {
+      const y0 = Number(ej.desde.slice(0, 4));
+      out.push(h('h3', {}, `Tickets cerrados en el ejercicio ${y0}/${y0 + 1}`));
+      out.push(tabla([['#'], ...ej.filas.map((f) => [f.corto, 1])], [['Cerrados', ...ej.filas.map((f) => (f.tickets == null ? '' : f.tickets))]]));
+      out.push(h('p', { class: 'nota-sec', style: 'margin-top:8px' },
+        `Total del ejercicio a la fecha: ${tk(ej.total)} cerrados. Se cuentan los tickets que el equipo pasó a ${CONFIG.estadosCerrado.join(' o ')}, en el mes de su resolución.`));
+    }
+
+    // ---- Detalle ----
     out.push(h('h2', {}, 'Detalle por persona y ticket'));
     const gente = [...new Set(r.detalle.map((t) => t.persona))].sort((a, b) => a.localeCompare(b));
     if (!gente.includes(estado.persona)) estado.persona = '';
@@ -494,7 +831,7 @@
     out.push(h('div', { class: 'pie' },
       h('strong', {}, 'Días sin trabajo del mes: '),
       libres.length ? h('ul', {}, libres.map((l) => h('li', {}, `${l.fecha.slice(8, 10)}/${l.fecha.slice(5, 7)} · ${l.motivo} — ${l.tipo}`))) : 'ninguno.',
-      h('p', {}, 'Para que las horas de un ticket aparezcan acá, el ticket tiene que tener Proveedor = Enta Consulting y Nivel de seguridad = Proveedores. Se cuentan los registros de trabajo por su autor y por el día trabajado.')));
+      h('p', {}, `Se cuentan los registros de trabajo de ${CONFIG.equipo.map((e) => e.nombre).join(' y ')} en cualquier ticket del proyecto ${CONFIG.proyecto}, por el día trabajado. Para que un ticket sea visible, tiene que tener Nivel de seguridad = Proveedores.`)));
     return out;
   }
 
