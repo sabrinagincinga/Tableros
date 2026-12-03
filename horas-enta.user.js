@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Horas Enta · Soporte Capsa
 // @namespace    https://github.com/sabrinagincinga/jira-dashboard
-// @version      1.3.0
+// @version      1.3.1
 // @description  Control mensual de horas e informe de la célula de soporte Enta en Jira SCA. Lee Jira con tu propia sesión.
 // @author       Sabrina Incinga
 // @match        https://grupocapsa.atlassian.net/*
@@ -368,11 +368,11 @@
     return r.json();
   }
 
-  async function buscar(jql, fields, maxPaginas = 50) {
+  async function buscar(jql, fields, maxPaginas = 50, porPagina = 100) {
     const out = [];
     let token = null;
     for (let page = 0; page < maxPaginas; page++) {
-      const p = new URLSearchParams({ jql, fields: fields.join(','), maxResults: '100' });
+      const p = new URLSearchParams({ jql, fields: fields.join(','), maxResults: String(porPagina) });
       if (token) p.set('nextPageToken', token);
       const d = await getJSON(`/rest/api/3/search/jql?${p}`);
       out.push(...(d.issues || []));
@@ -453,39 +453,57 @@
     return { tickets: tickets.length, registros };
   }
 
+  const CLAVE_EQUIPO = 'horas-enta-equipo-v2';
+
   // accountId de cada persona del equipo: lo guardado de una vez anterior, si no el buscador de usuarios
   // de Jira y, si ese buscador no está permitido, los asignados de tickets recientes del proyecto.
+  // Si hay más de una cuenta con el mismo nombre, se queda con la única que tiene horas cargadas en el proyecto.
   async function identificarEquipo(cfg) {
-    const guardado = leerGuardado('horas-enta-equipo') || {};
+    const guardado = leerGuardado(CLAVE_EQUIPO) || {};
     const ids = new Map();
+    const dudosos = new Set();
     for (const e of cfg.equipo) {
       const id = e.accountId || guardado[e.nombre];
       if (id) ids.set(e.nombre, id);
     }
     const faltan = () => cfg.equipo.filter((e) => !ids.has(e.nombre));
+    const tieneHoras = async (id) => (await buscar(`project = ${cfg.proyecto} AND worklogAuthor = "${id}"`, ['summary'], 1, 1)).length > 0;
+    const elegir = async (nombre, candidatos) => {
+      const unicos = [...new Set(candidatos)];
+      if (unicos.length === 1) { ids.set(nombre, unicos[0]); return; }
+      if (!unicos.length) return;
+      const conHoras = [];
+      for (const id of unicos) if (await tieneHoras(id)) conHoras.push(id);
+      if (conHoras.length === 1) ids.set(nombre, conHoras[0]);
+      else dudosos.add(nombre);
+    };
     for (const e of faltan()) {
       try {
-        const lista = await getJSON(`/rest/api/3/user/search?${new URLSearchParams({ query: e.nombre, maxResults: '20' })}`);
-        const u = (Array.isArray(lista) ? lista : []).find((x) => x.displayName === e.nombre && x.accountId);
-        if (u) ids.set(e.nombre, u.accountId);
+        const lista = await getJSON(`/rest/api/3/user/search?${new URLSearchParams({ query: e.nombre, maxResults: '50' })}`);
+        const candidatos = (Array.isArray(lista) ? lista : []).filter((x) => x.displayName === e.nombre && x.accountId && x.active !== false).map((x) => x.accountId);
+        await elegir(e.nombre, candidatos);
       } catch (err) { /* sin permiso para buscar usuarios */ }
     }
-    if (faltan().length) {
+    if (faltan().some((e) => !dudosos.has(e.nombre))) {
       try {
         const issues = await buscar(`project = ${cfg.proyecto} AND assignee IS NOT EMPTY AND updated >= -90d ORDER BY updated DESC`, ['assignee'], 1);
+        const porNombre = new Map();
         for (const t of issues) {
           const a = t.fields && t.fields.assignee;
-          if (a && a.accountId && !ids.has(a.displayName) && cfg.equipo.some((e) => e.nombre === a.displayName)) ids.set(a.displayName, a.accountId);
+          if (a && a.accountId) porNombre.set(a.displayName, [...(porNombre.get(a.displayName) || []), a.accountId]);
         }
+        for (const e of faltan()) if (!dudosos.has(e.nombre)) await elegir(e.nombre, porNombre.get(e.nombre) || []);
       } catch (err) { /* queda sin identificar */ }
     }
     if (ids.size) {
       const nuevo = { ...guardado };
       for (const [n, id] of ids) nuevo[n] = id;
-      guardar('horas-enta-equipo', nuevo);
+      guardar(CLAVE_EQUIPO, nuevo);
     }
-    return ids;
+    return { ids, dudosos: [...dudosos] };
   }
+
+  function olvidarEquipo() { guardar(CLAVE_EQUIPO, {}); }
 
   // Tickets que el equipo pasó a Resuelto o Listo en el ejercicio del mes elegido.
   async function leerCerrados(mes, cfg, ids) {
@@ -522,9 +540,9 @@
   }
 
   async function leerTodo(mes, cfg, forzar, onAvance) {
-    const ids = await identificarEquipo(cfg);
+    const { ids, dudosos } = await identificarEquipo(cfg);
     const sinId = cfg.equipo.filter((e) => !ids.get(e.nombre)).map((e) => e.nombre);
-    if (!ids.size) throw new Error(`No se encontró en Jira a ${sinId.join(' ni a ')}. Revisá que los nombres de CONFIG.equipo sean iguales a los de Jira.`);
+    if (!ids.size) throw new Error(`No se pudo identificar en Jira a ${sinId.join(' ni a ')}. Revisá que los nombres de CONFIG.equipo sean iguales a los de Jira.`);
     const [horas, cerrados, feriados] = await Promise.all([
       leerRango(desdePlanificacion(mes, cfg), mes, cfg, ids, onAvance),
       leerCerrados(mes, cfg, ids).catch((e) => ({ error: e.message || String(e) })),
@@ -541,6 +559,8 @@
       cerrados: listaCerrados,
       errorCerrados: listaCerrados ? null : cerrados.error,
       sinId,
+      dudosos,
+      desde: desdePlanificacion(mes, cfg),
       padres,
       errorPadres,
       feriados,
@@ -551,7 +571,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       CONFIG, mesLabel, mesActual, mesesHacia, mesesEntre, sumarMeses, rangoMes, inicioEjercicio, desdePlanificacion,
-      diasLibres, diasHabiles, resumir, informe, leerTodo, feriadosDe, appIdDe, identificarEquipo,
+      diasLibres, diasHabiles, resumir, informe, leerTodo, feriadosDe, appIdDe, identificarEquipo, olvidarEquipo,
     };
   }
   if (typeof document === 'undefined') return;
@@ -735,8 +755,18 @@
         `La API de feriados no respondió${motivo}: se usó la última copia guardada del calendario.`));
     }
     if (datos.errorCerrados) out.push(h('div', { class: 'aviso' }, `No se pudieron leer los tickets cerrados: ${datos.errorCerrados}`));
-    else if (datos.sinId && datos.sinId.length) {
-      out.push(h('div', { class: 'aviso' }, `No se encontró en Jira a ${datos.sinId.join(' ni a ')}: sus horas y sus tickets cerrados no se cuentan. Revisá que el nombre en CONFIG.equipo sea igual al de Jira.`));
+    if (datos.sinId && datos.sinId.length) {
+      const dudosos = datos.sinId.filter((n) => (datos.dudosos || []).includes(n));
+      const otros = datos.sinId.filter((n) => !dudosos.includes(n));
+      if (dudosos.length) out.push(h('div', { class: 'aviso' }, `Hay más de una cuenta de Jira llamada ${dudosos.join(' y ')} y no se pudo saber cuál es: sus horas y sus tickets cerrados no se cuentan.`));
+      if (otros.length) out.push(h('div', { class: 'aviso' }, `No se encontró en Jira a ${otros.join(' ni a ')}: sus horas y sus tickets cerrados no se cuentan. Revisá que el nombre en CONFIG.equipo sea igual al de Jira.`));
+    }
+    const sinHoras = CONFIG.equipo.map((e) => e.nombre)
+      .filter((n) => !(datos.sinId || []).includes(n) && !datos.registros.some((x) => esDelEquipo(x, CONFIG) && nombreEquipo(x, CONFIG) === n));
+    if (sinHoras.length) {
+      out.push(h('div', { class: 'aviso' },
+        `No hay horas de ${sinHoras.join(' ni de ')} desde ${mesLabel(datos.desde).toLowerCase()}. Si debería haber, puede que se haya tomado otra cuenta de Jira con el mismo nombre. `,
+        h('button', { class: 'sec', onclick: () => { olvidarEquipo(); cargar(true); } }, 'Volver a identificar al equipo')));
     }
     if (datos.errorPadres) out.push(h('div', { class: 'aviso' }, `No se pudo leer la aplicación de los tickets padre (${datos.errorPadres}): algunas subtareas pueden figurar como «Sin aplicación».`));
 
