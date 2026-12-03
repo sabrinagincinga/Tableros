@@ -12,8 +12,9 @@ Scripts de [Tampermonkey](https://www.tampermonkey.net/) para la célula de sopo
 1. Instalar la extensión **Tampermonkey** en el navegador (Chrome, Edge, Brave o Firefox).
 2. En Chrome, Edge o Brave: en los detalles de la extensión, activar **«Permitir scripts de usuario»** (en versiones anteriores, el **modo desarrollador** de la página de extensiones). Sin eso, los scripts no corren.
 3. Abrir el link de **Instalar** de la tabla y tocar **Instalar** en la pantalla de Tampermonkey.
-4. Horas Enta pide permiso para conectarse a `api.argentinadatos.com` (el calendario de feriados): aceptarlo.
-5. Recargar Jira o DevOps.
+4. Recargar Jira o DevOps.
+
+Horas Enta se conecta a `api.argentinadatos.com` para bajar el calendario de feriados. Ese dominio está declarado en el script, así que Tampermonkey lo permite sin preguntar: en la pantalla de instalación solo aparece listado.
 
 Las actualizaciones llegan solas: Tampermonkey revisa el repo periódicamente. Para traerlas en el momento: ícono de Tampermonkey → **Buscar actualizaciones de scripts**.
 
