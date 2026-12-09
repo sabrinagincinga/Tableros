@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Tablero Soporte SGO
 // @namespace    enta.capsa.soporte
-// @version      1.2.1
-// @description  Tablero con columnas armadas a partir de las queries de My Queries/Soporte (Azure DevOps), en vivo con tu sesión.
+// @version      1.3.0
+// @description  Tablero de soporte en Azure DevOps con columnas armadas a partir de queries incluidas en el script, en vivo con tu sesión.
 // @match        https://grupocapsa.visualstudio.com/*
 // @match        https://dev.azure.com/grupocapsa/*
 // @run-at       document-idle
@@ -19,15 +19,90 @@
   const PENDIENTES = ['Pendientes', 'Pendientes migración'];
 
   const CONFIG = {
-    proyecto: 'SGO',                 // proyecto donde están las queries
-    carpeta: 'My Queries/Soporte',   // carpeta de queries
+    proyecto: 'SGO',                 // proyecto desde el que se corren las queries
+    // Queries (WIQL) que alimentan las columnas. Van escritas acá para que el tablero no dependa de
+    // queries guardadas en la cuenta de nadie: cada persona las corre con su propia sesión.
+    queries: {
+    "Triage": [
+      "select [System.Id] from WorkItems",
+      "where [System.TeamProject] in ('Proyectos SVN', 'SGO', 'PartesCalientes', 'SGP3.0', 'ConsolaSeguridadWeb', 'Tubulares', 'SistemadeCuadrillas')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.AreaPath] under 'PartesCalientes\\Mapros'",
+      "and [System.Tags] contains 'TRIAGE'",
+    ].join(' '),
+    "Pendientes": [
+      "select [System.Id] from WorkItems",
+      "where [System.WorkItemType] in ('Product Backlog Item', 'Bug', 'Task', 'Feature')",
+      "and [System.State] in ('In Progress', 'New', 'To Do', 'Code Review', 'Active')",
+      "and [System.TeamProject] in ('Proyectos SVN', 'SGO', 'PartesCalientes', 'SGP3.0', 'ConsolaSeguridadWeb', 'Tubulares', 'SistemadeCuadrillas', 'InterfacesSGO')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.AreaPath] under 'PartesCalientes\\Mapros'",
+      "and [System.CreatedBy] <> 'Claudio Caceres'",
+      "and not [System.Tags] contains 'REGISTRO_HORAS'",
+      "and not [System.Tags] contains 'TRIAGE'",
+      "and not [System.Tags] contains 'GestionEnergia'",
+      "and not [System.Tags] contains 'MIGRACION'",
+      "and not [System.AssignedTo] in ('Felipe Vidal', 'Marcelo Moyano', 'Romina Bertini', 'Ezequiel Silvestre', 'Hernan Zurita', 'Mauro Gonzalez')",
+      "and [System.CreatedDate] >= '2017-12-31T00:00:00.0000000'",
+      "order by [Microsoft.VSTS.Common.Priority], [Microsoft.VSTS.Common.Severity], [Microsoft.VSTS.Common.BusinessValue], [System.WorkItemType], [System.Id]",
+    ].join(' '),
+    "Pendientes migración": [
+      "select [System.Id] from WorkItems",
+      "where [System.WorkItemType] in ('Product Backlog Item', 'Bug', 'Task', 'Feature')",
+      "and [System.State] in ('In Progress', 'New', 'To Do', 'Code Review')",
+      "and [System.TeamProject] in ('Proyectos SVN', 'SGO', 'PartesCalientes', 'SGP3.0', 'ConsolaSeguridadWeb', 'Tubulares', 'SistemadeCuadrillas')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.AreaPath] under 'PartesCalientes\\Mapros'",
+      "and [System.CreatedBy] <> 'Claudio Caceres'",
+      "and not [System.Tags] contains 'REGISTRO_HORAS'",
+      "and not [System.Tags] contains 'TRIAGE'",
+      "and [System.Tags] contains 'MIGRACION'",
+      "order by [Microsoft.VSTS.Common.Priority], [Microsoft.VSTS.Common.Severity], [Microsoft.VSTS.Common.BusinessValue], [System.WorkItemType], [System.Id]",
+    ].join(' '),
+    "Commiteados": [
+      "select [System.Id] from WorkItems",
+      "where [System.WorkItemType] <> ''",
+      "and [System.State] = 'Committed'",
+      "and [System.TeamProject] in ('SGO', 'SGP3.0', 'ConsolaSeguridadWeb', 'SistemadeCuadrillas')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.Tags] contains 'GestionEnergia'",
+      "order by [System.AssignedTo]",
+    ].join(' '),
+    "Bloqueados": [
+      "select [System.Id] from WorkItems",
+      "where [System.WorkItemType] <> ''",
+      "and [System.State] = 'Blocked'",
+      "and [System.TeamProject] in ('SGO', 'SGP3.0', 'ConsolaSeguridadWeb', 'SistemadeCuadrillas')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.Tags] contains 'GestionEnergia'",
+      "order by [System.TeamProject], [System.Id]",
+    ].join(' '),
+    "Aprobados": [
+      "select [System.Id] from WorkItems",
+      "where [System.WorkItemType] <> ''",
+      "and [System.State] = 'Approved'",
+      "and [System.TeamProject] in ('SGO', 'SGP3.0', 'ConsolaSeguridadWeb', 'SistemadeCuadrillas')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.Tags] contains 'GestionEnergia'",
+      "order by [System.TeamProject], [System.Id]",
+    ].join(' '),
+    "En Master": [
+      "select [System.Id] from WorkItems",
+      "where [System.WorkItemType] <> ''",
+      "and [System.State] = 'In Master'",
+      "and [System.TeamProject] in ('SGO', 'SGP3.0', 'ConsolaSeguridadWeb', 'SistemadeCuadrillas')",
+      "and not [System.AreaPath] under 'SGO\\Migracion'",
+      "and not [System.Tags] contains 'GestionEnergia'",
+      "order by [System.ChangedDate]",
+    ].join(' '),
+    },
     // Columnas, en este orden:
-    //  - un texto = una query de la carpeta, tal cual (nombre exacto).
+    //  - un texto = una query de `queries`, por su nombre.
     //  - un objeto = columna armada: junta los work items de las queries de `de`
     //    y se queda con los que están en alguno de los `estados`.
     //    Lo que esas queries traigan en un estado que no cae en ninguna de sus columnas
     //    va a una columna "Otros estados", que solo aparece si hay algo.
-    // Lista vacía [] = todas las queries de la carpeta, en su orden.
+    // Lista vacía [] = todas las queries, en su orden.
     columnas: [
       'Triage',
       { nombre: 'New', de: PENDIENTES, estados: ['New', 'To Do'] },
@@ -86,40 +161,30 @@
     return json;
   }
 
-  function aplanar(nodo, prefijo) {
-    const out = [];
-    for (const c of nodo.children || []) {
-      if (c.isFolder) out.push(...aplanar(c, prefijo + c.name + ' / '));
-      else out.push({ id: c.id, nombre: prefijo + c.name, tipo: c.queryType });
-    }
-    return out;
-  }
-
   async function cargar() {
     const proj = encodeURIComponent(CONFIG.proyecto);
-    const ruta = CONFIG.carpeta.split('/').map(encodeURIComponent).join('/');
-    const carpeta = await api(`/${proj}/_apis/wit/queries/${ruta}?$depth=2&${API}`);
-    const todas = aplanar(carpeta, '');
+    const todas = Object.keys(CONFIG.queries);
 
-    const defs = CONFIG.columnas && CONFIG.columnas.length ? CONFIG.columnas : todas.map((q) => q.nombre);
+    const defs = CONFIG.columnas && CONFIG.columnas.length ? CONFIG.columnas : todas;
     const nombres = Array.from(new Set(defs.flatMap((c) => (typeof c === 'string' ? [c] : c.de)).map(norm)));
 
     // Corre cada query una sola vez, aunque alimente varias columnas.
     const fuentes = new Map();
     await Promise.all(nombres.map(async (n) => {
-      const q = todas.find((x) => norm(x.nombre) === n);
-      if (!q) {
-        fuentes.set(n, { nombre: n, id: null, ids: [], error: 'no existe en ' + CONFIG.carpeta + ' (revisá el nombre en la configuración)' });
+      const nombre = todas.find((x) => norm(x) === n);
+      if (!nombre) {
+        fuentes.set(n, { nombre: n, wiql: null, ids: [], error: 'no está en CONFIG.queries (revisá el nombre en la configuración)' });
         return;
       }
+      const wiql = CONFIG.queries[nombre];
       try {
-        const r = await api(`/${proj}/_apis/wit/wiql/${q.id}?${API}`);
+        const r = await api(`/${proj}/_apis/wit/wiql?${API}`, { method: 'POST', body: JSON.stringify({ query: wiql }) });
         let ids;
         if (r.workItems) ids = r.workItems.map((w) => w.id);
         else ids = Array.from(new Set((r.workItemRelations || []).map((x) => x.target && x.target.id).filter(Boolean)));
-        fuentes.set(n, { nombre: q.nombre, id: q.id, ids, error: null });
+        fuentes.set(n, { nombre, wiql, ids, error: null });
       } catch (e) {
-        fuentes.set(n, { nombre: q.nombre, id: q.id, ids: [], error: e.message });
+        fuentes.set(n, { nombre, wiql, ids: [], error: e.message });
       }
     }));
 
@@ -159,7 +224,7 @@
     for (const def of d.defs) {
       if (typeof def === 'string') {
         const f = d.fuentes.get(norm(def));
-        cols.push({ nombre: f.nombre, id: f.id, ids: f.ids, error: f.error });
+        cols.push({ nombre: f.nombre, wiql: f.wiql, ids: f.ids, error: f.error });
         continue;
       }
       const fs = def.de.map((n) => d.fuentes.get(norm(n)));
@@ -221,7 +286,7 @@
   };
   const hora = (d) => d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
   const urlItem = (it) => `${BASE}/${encodeURIComponent(it.proyecto)}/_workitems/edit/${it.id}`;
-  const urlQuery = (id) => `${BASE}/${encodeURIComponent(CONFIG.proyecto)}/_queries/query/${id}/`;
+  const urlQuery = (wiql) => `${BASE}/${encodeURIComponent(CONFIG.proyecto)}/_queries/query/?wiql=${encodeURIComponent(wiql)}`;
   const tieneMigracion = (it) => it.tags.some((t) => norm(t) === norm(CONFIG.tagMigracion));
 
   const hayFiltros = () => !!(filtros.q || filtros.asignado || filtros.migracion || filtros.proyecto || filtros.tipo || filtros.estado);
@@ -318,7 +383,7 @@
     const btnAct = h('button', { class: 'b', onclick: actualizar }, 'Actualizar');
     const btnCerrar = h('button', { class: 'b', title: 'Cerrar (Esc)', onclick: () => alternar(false) }, 'Cerrar');
     const top = h('header', { class: 'top' },
-      h('div', { class: 'tt' }, h('h1', { text: 'Tablero Soporte' }), h('span', { class: 'sub' }, CONFIG.proyecto + ' · ' + CONFIG.carpeta + ' · ', upd)),
+      h('div', { class: 'tt' }, h('h1', { text: 'Tablero Soporte' }), h('span', { class: 'sub' }, CONFIG.proyecto + ' · queries del tablero · ', upd)),
       h('div', { class: 'acts' }, btnAct, btnCerrar));
 
     const buscar = h('input', { type: 'search', placeholder: 'Buscar por ID, título, tag o persona', 'aria-label': 'Buscar' });
@@ -420,8 +485,8 @@
       else if (!vis.length) body.append(h('div', { class: 'empty', text: 'Nada coincide con los filtros.' }));
       else vis.forEach((it) => body.append(tarjeta(it)));
 
-      const titulo = c.id
-        ? h('a', { href: urlQuery(c.id), target: '_blank', rel: 'noopener', text: c.nombre })
+      const titulo = c.wiql
+        ? h('a', { href: urlQuery(c.wiql), target: '_blank', rel: 'noopener', title: 'Abrir la query en DevOps', text: c.nombre })
         : h('span', { text: c.nombre });
       cols.push(h('section', { class: 'col' },
         h('div', { class: 'colhead' },

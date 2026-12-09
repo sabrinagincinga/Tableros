@@ -42,9 +42,11 @@ Se cuentan solo las horas de las personas de `CONFIG.equipo`, sin importar el Pr
 
 ## Tablero Soporte SGO (Azure DevOps)
 
-Tablero por columnas armado a partir de las queries de la carpeta **My Queries/Soporte** del proyecto SGO, con filtros y actualización automática cada 5 minutos mientras está abierto.
+Tablero por columnas (Triage, New, In Progress, Code Review, Commiteados, Bloqueados, Aprobados y En Master), con filtros y actualización automática cada 5 minutos mientras está abierto.
 
-Requisito: cada persona necesita esas queries en **su propia** carpeta My Queries/Soporte, con los mismos nombres que figuran en `CONFIG.columnas` (Triage, Pendientes, Pendientes migración, Commiteados, Bloqueados, Aprobados, En Master).
+Las queries (WIQL) están escritas en el script, en `CONFIG.queries`: no depende de queries guardadas en la cuenta de nadie, y cada persona las corre con su propia sesión de DevOps. El título de cada columna abre esa query en DevOps.
+
+**Cambiar una query:** editar su WIQL en `CONFIG.queries` y publicar una versión nueva. Para filtrar por personas, usar el nombre tal como aparece en DevOps (`'Nombre Apellido'`), sin el mail: el repo es público.
 
 ## Publicar una versión nueva
 
